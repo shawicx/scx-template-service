@@ -1,0 +1,73 @@
+import {
+  ArgumentsHost,
+  Catch,
+  ExceptionFilter,
+  HttpException,
+  HttpStatus,
+  Logger,
+} from '@nestjs/common';
+import { FastifyReply, FastifyRequest } from 'fastify';
+import { getClientIp } from '@/common/utils/ip.util';
+
+@Catch(HttpException)
+export class HttpExceptionFilter implements ExceptionFilter {
+  private readonly logger = new Logger(HttpExceptionFilter.name);
+
+  catch(exception: unknown, host: ArgumentsHost) {
+    const ctx = host.switchToHttp();
+    const request = ctx.getRequest<FastifyRequest>();
+    const response = ctx.getResponse<FastifyReply>();
+
+    let status = HttpStatus.INTERNAL_SERVER_ERROR;
+    let message = '服务器内部错误';
+    let error = 'Internal Server Error';
+
+    if (exception instanceof HttpException) {
+      status = exception.getStatus();
+      const exceptionResponse = exception.getResponse();
+
+      if (typeof exceptionResponse === 'string') {
+        message = exceptionResponse;
+      } else if (typeof exceptionResponse === 'object' && exceptionResponse !== null) {
+        const responseObj = exceptionResponse as any;
+        message = responseObj.message || responseObj.error || exception.message;
+        error = responseObj.error || exception.name;
+      }
+    } else {
+      // 其他非HTTP异常，记录详细信息
+      this.logger.error(
+        `Unhandled exception: ${exception}`,
+        exception instanceof Error ? exception.stack : 'No stack trace',
+      );
+    }
+
+    // 记录错误日志
+    const errorLog = {
+      timestamp: new Date().toISOString(),
+      path: request.url,
+      method: request.method,
+      statusCode: status,
+      message,
+      error,
+      userAgent: request.headers['user-agent'],
+      ip: getClientIp(request),
+    };
+
+    if (status >= 500) {
+      this.logger.error('Server Error', JSON.stringify(errorLog, null, 2));
+    } else if (status >= 400) {
+      this.logger.warn('Client Error', JSON.stringify(errorLog, null, 2));
+    }
+
+    // 返回统一的错误响应格式
+    const errorResponse = {
+      statusCode: status,
+      message,
+      error,
+      timestamp: new Date().toISOString(),
+      path: request.url,
+    };
+
+    response.status(status).send(errorResponse);
+  }
+}
